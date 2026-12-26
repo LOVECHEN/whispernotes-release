@@ -21,14 +21,14 @@ shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 
 ## 来源与完整性
 
-唯一数据来源是官方 Sparkle appcast：<https://dl.whispernotes.app/appcast.xml>。
+数据来源是官方 Sparkle appcast：<https://dl.whispernotes.app/appcast.xml>；已从 appcast 撤下、但官方仍按明确文件名提供的旧版本（如 1.6.3–1.6.9），以 `scripts/mirror.py` 中 `ARCHIVE_BUILDS` 固定的 SHA-256 归档镜像，每个固定值都先与本机 notarized 官方包逐字节核对过。
 
-[镜像工作流](https://github.com/LOVECHEN/whispernotes-release/actions/workflows/mirror.yml) 每 6 小时检查一次（随机延迟 0–30 分钟），仅发布 appcast 中尚未镜像的版本：
+[镜像工作流](https://github.com/LOVECHEN/whispernotes-release/actions/workflows/mirror.yml) 每 6 小时检查一次（随机延迟 0–30 分钟），仅发布尚未镜像的版本（appcast 现有版本加归档旧版本）：
 
 1. 仅允许 `https://dl.whispernotes.app/WhisperNotes-<版本>.dmg` 的下载地址；
-2. 下载字节数须与 appcast 公布的 `length` 一致；
+2. appcast 版本的下载字节数须与公布的 `length` 一致；归档版本无 `length`，以固定 SHA-256 为准；
 3. 校验 DMG 的 UDIF（`koly`）尾部结构，并记录 SHA-256；
-4. 若配置了 `WN_ED_PUBLIC_KEY`（仓库 Secret，官方 Sparkle `SUPublicEDKey`，base64），则用 `openssl` 校验 appcast 的 Ed25519 `edSignature`，不通过即拒绝。
+4. 若配置了 `WN_ED_PUBLIC_KEY`（仓库 Secret，官方 Sparkle `SUPublicEDKey`，base64），则用 `openssl` 校验 appcast 的 Ed25519 `edSignature`，不通过即拒绝；归档版本没有 `edSignature`，以 SHA-256 固定值代替。
 
 获取官方公钥以启用签名校验（在已安装的官方应用上执行）：
 

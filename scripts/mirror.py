@@ -46,6 +46,21 @@ KOLY_MAGIC = b"koly"  # trailer of every UDIF (.dmg) disk image
 ORDER_EPOCH = date(1970, 1, 1)
 ORDER_LIMIT = date(2099, 12, 31)
 
+# Versions the current appcast no longer lists but dl.whispernotes.app still
+# serves by explicit filename. Each SHA-256 was verified locally against the
+# Apple-notarized Developer ID build (Identifier com.mazzystar.WhisperMemo,
+# "Developer ID Application: SmashMelon LLC (H4N8Z7K4S4)", Gatekeeper
+# source=Notarized Developer ID) before being pinned here. The mirror downloads
+# from the official source and refuses to publish unless the bytes match.
+ARCHIVE_BUILDS: dict[str, tuple[int, str]] = {
+    "1.6.3": (379, "37825f73dc1012ca6a0747d573bd54970e22ef88a481885516b53f46c96fb971"),
+    "1.6.5": (387, "3ab5c848217057c03ddec2dd0ac3a653ad374637256ff73eb384174c92ff7d64"),
+    "1.6.6": (388, "84c5605adfbb3c325543378a4dd324cc748472332e2f19a9dfb85c894ca6fd04"),
+    "1.6.7": (389, "34144ee68309a63dd4ac59414122526baa6d856361760351a8207ca8b2a576d0"),
+    "1.6.8": (390, "8c1ec3a46166e7c5e93982401e12fe81fa969fbe22a808bf638a6c30f4b4d181"),
+    "1.6.9": (391, "a0ba65e35cd3ebed711a2f948165282ec875ff16e543538a152c121dfd4745fd"),
+}
+
 
 @dataclass(frozen=True)
 class Build:
@@ -55,6 +70,7 @@ class Build:
     length: int
     ed_signature: str = ""
     changelog: str = ""
+    expected_sha256: str = ""
 
     @property
     def tag(self) -> str:
@@ -174,6 +190,11 @@ def verify_ed_signature(path: Path, signature_b64: str) -> None:
         raise ValueError("Ed25519 signature verification failed")
 
 
+def check_expected_sha(build: Build, digest_hex: str) -> None:
+    if build.expected_sha256 and digest_hex.lower() != build.expected_sha256.lower():
+        raise ValueError(f"SHA-256 mismatch for {build.filename}")
+
+
 def download(build: Build, destination: Path) -> str:
     validate_download_url(build.url)
     request = urllib.request.Request(build.url, headers={"User-Agent": USER_AGENT})
@@ -187,11 +208,16 @@ def download(build: Build, destination: Path) -> str:
                 raise ValueError(f"DMG exceeds {MAX_DMG_BYTES} bytes")
             output.write(chunk)
             digest.update(chunk)
+    digest_hex = digest.hexdigest()
     if build.length and size != build.length:
         raise ValueError(f"Size mismatch: appcast says {build.length}, downloaded {size}")
+    check_expected_sha(build, digest_hex)
     verify_dmg_structure(destination)
-    verify_ed_signature(destination, build.ed_signature)
-    return digest.hexdigest()
+    # Pinned archive builds carry no appcast edSignature; their SHA-256 pin is
+    # the integrity guarantee, so the optional EdDSA check does not apply.
+    if build.ed_signature or not build.expected_sha256:
+        verify_ed_signature(destination, build.ed_signature)
+    return digest_hex
 
 
 def verify_dmg_structure(path: Path) -> None:
@@ -302,8 +328,29 @@ def publish(repo: str, build: Build, latest_tag: str) -> None:
         )
 
 
+def archive_builds() -> list[Build]:
+    """Builds that dropped out of the appcast but are still served by filename.
+
+    Each carries the SHA-256 pinned in ``ARCHIVE_BUILDS``; ``length`` stays 0
+    because the appcast no longer publishes it, so the hash pin is the only
+    byte-level guarantee besides the koly/structure check.
+    """
+    builds = []
+    for version, (number, sha256) in sorted(ARCHIVE_BUILDS.items()):
+        builds.append(Build(
+            version=version,
+            number=number,
+            url=f"https://{SOURCE_HOST}/WhisperNotes-{version}.dmg",
+            length=0,
+            expected_sha256=sha256,
+        ))
+    return builds
+
+
 def planned_builds(backfill: bool) -> tuple[list[Build], str]:
     builds = fetch_appcast()
+    listed = {build.version for build in builds}
+    builds += [build for build in archive_builds() if build.version not in listed]
     latest = max(builds, key=lambda build: build.number)
     candidates = builds if backfill else [latest]
     ordered = sorted(candidates, key=lambda build: -build.number)

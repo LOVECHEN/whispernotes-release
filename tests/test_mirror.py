@@ -127,6 +127,87 @@ class NotesTests(unittest.TestCase):
         self.assertIn("[source link omitted]", notes)
 
 
+FEED_WITH_169 = b"""<?xml version="1.0" standalone="yes"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>WhisperNotes</title>
+    <item>
+      <title>1.7.2</title>
+      <sparkle:version>394</sparkle:version>
+      <sparkle:shortVersionString>1.7.2</sparkle:shortVersionString>
+      <enclosure url="https://dl.whispernotes.app/WhisperNotes-1.7.2.dmg"
+                 length="581146726" type="application/octet-stream"/>
+    </item>
+    <item>
+      <title>1.6.9</title>
+      <sparkle:version>391</sparkle:version>
+      <sparkle:shortVersionString>1.6.9</sparkle:shortVersionString>
+      <enclosure url="https://dl.whispernotes.app/WhisperNotes-1.6.9.dmg"
+                 length="577945330" type="application/octet-stream"/>
+    </item>
+  </channel>
+</rss>
+"""
+
+
+class ArchiveBuildTests(unittest.TestCase):
+    def test_archive_builds_are_well_formed(self):
+        builds = mirror.archive_builds()
+        self.assertEqual({b.version for b in builds}, set(mirror.ARCHIVE_BUILDS))
+        for build in builds:
+            mirror.validate_download_url(build.url)
+            self.assertEqual(build.length, 0)
+            self.assertEqual(build.ed_signature, "")
+            number, sha = mirror.ARCHIVE_BUILDS[build.version]
+            self.assertEqual(build.number, number)
+            self.assertEqual(build.expected_sha256, sha)
+            self.assertRegex(sha, r"^[0-9a-f]{64}$")
+            self.assertTrue(mirror.MIRROR_TAG.fullmatch(build.tag))
+
+    def test_planned_builds_merges_archives_without_duplicates(self):
+        parsed = mirror.parse_builds(FEED_WITH_169)
+        saved = mirror.fetch_appcast
+        mirror.fetch_appcast = lambda: list(parsed)
+        try:
+            ordered, latest_tag = mirror.planned_builds(backfill=True)
+        finally:
+            mirror.fetch_appcast = saved
+        by_version = {b.version: b for b in ordered}
+        self.assertEqual(len(by_version), len(ordered))
+        # 1.6.9 is still listed by the feed, so the appcast entry wins and the
+        # archive pin is not duplicated for it.
+        self.assertEqual([b.number for b in ordered],
+                         sorted((b.number for b in ordered), reverse=True))
+        self.assertEqual(by_version["1.6.9"].expected_sha256, "")
+        self.assertEqual(by_version["1.6.9"].length, 577945330)
+        for version in ("1.6.3", "1.6.5", "1.6.6", "1.6.7", "1.6.8"):
+            self.assertEqual(by_version[version].expected_sha256,
+                             mirror.ARCHIVE_BUILDS[version][1])
+        self.assertEqual(latest_tag, "whispernotes-00000394-v1.7.2")
+
+    def test_non_backfill_publishes_only_latest(self):
+        parsed = mirror.parse_builds(APPCAST)
+        saved = mirror.fetch_appcast
+        mirror.fetch_appcast = lambda: list(parsed)
+        try:
+            ordered, latest_tag = mirror.planned_builds(backfill=False)
+        finally:
+            mirror.fetch_appcast = saved
+        self.assertEqual([b.tag for b in ordered], [latest_tag])
+
+    def test_check_expected_sha(self):
+        build = mirror.Build(version="1.6.9", number=391,
+                             url="https://dl.whispernotes.app/WhisperNotes-1.6.9.dmg",
+                             length=0, expected_sha256="ABCDEF")
+        mirror.check_expected_sha(build, "abcdef")  # case-insensitive match
+        unpinned = mirror.Build(version="1.7.2", number=394,
+                                url="https://dl.whispernotes.app/WhisperNotes-1.7.2.dmg",
+                                length=0)
+        mirror.check_expected_sha(unpinned, "anything")  # no pin, no check
+        with self.assertRaises(ValueError):
+            mirror.check_expected_sha(build, "123456")
+
+
 class EdSignatureTests(unittest.TestCase):
     def test_disabled_without_key(self):
         saved = mirror.ED_PUBLIC_KEY
